@@ -4,10 +4,44 @@ DocFlow is a document workflow engine that turns uploaded PDFs into text, runs o
 
 ## Features
 
-- Build reusable workflows from PDF extraction, AI generation, and text formatting nodes.
-- Validate node order, configuration, and input/output compatibility before running a workflow.
-- Upload a PDF and start a background execution.
-- Retrieve the status, final output, or error message for a previous execution.
+Build a reusable workflow by connecting nodes. For example, you can turn a meeting transcript into a list of action items.
+
+```mermaid
+flowchart LR
+    PDF[/Meeting transcript PDF/] --> Extract["EXTRACT_TEXT<br/>Read the PDF"]
+    Extract -->|Transcript| Format["FORMATTER<br/>Trim whitespace"]
+    Format -->|Clean text| AI["GENERATIVE_AI<br/>List action items and owners"]
+    AI --> Result[/Saved action list/]
+```
+
+Start with `EXTRACT_TEXT`. Formatting and AI steps are optional. Each node passes its output to the next, so you can also format the AI response before saving it.
+
+- Validate node order, configuration, and input and output types before running.
+- Upload a PDF and get an execution ID while processing continues in the background.
+- Revisit an execution to check its status, read the result, or inspect an error.
+
+## Queue Workers vs. FastAPI Background Tasks
+
+Both designs let the API return an execution ID before the workflow finishes. The difference is where the document processing runs.
+
+```mermaid
+flowchart TB
+    subgraph current["Current · FastAPI process"]
+        API["Accept upload"] -->|After response| Task["BackgroundTasks<br/>Run workflow"]
+    end
+    subgraph proposed["Proposed · Queue and worker"]
+        API2["FastAPI process<br/>Accept upload"] -->|Execution ID| Queue[(Job queue)]
+        Queue --> Worker["Worker process<br/>Run workflow"]
+    end
+    Task -->|Save result or error| DB[(PostgreSQL)]
+    Worker -->|Save result or error| DB
+```
+
+**Current design.** FastAPI saves the execution in PostgreSQL and schedules the workflow through `BackgroundTasks`. This keeps local setup simple. If the API process stops mid-run, processing can stop with the execution still marked `RUNNING`.
+
+**Proposed design.** A queue-backed `ExecutionDispatcher` would enqueue the execution ID. A separate worker would load the execution, read the PDF, and run the nodes. Workers could scale independently and keep processing during API restarts. This adds a queue and worker to operate, and the worker needs access to the uploaded PDFs, which DocFlow currently stores on the API host.
+
+See the [asynchronous processing decision](adr/002-asynchronous-processing.md) for the original trade-offs.
 
 ## Software Design
 
@@ -21,48 +55,6 @@ The frontend uses React, TypeScript, and Vite. It calls the FastAPI backend thro
 | `server/infra/` | SQLAlchemy repositories, PostgreSQL models, local file storage, and the OpenAI API client |
 
 The services read and write data through `WorkflowRepository` and `ExecutionRepository`. FastAPI injects the SQLAlchemy implementations, which map between database records and domain entities. The same dependency setup supplies the `ExecutionDispatcher` implementation that schedules background work.
-
-### Node Pipeline
-
-Workflows run as a linear pipeline. Nodes execute in ascending `order`, and each node receives the previous node's output. The first node must accept a PDF. `WorkflowRules` checks that the workflow has at least one node, that order values are unique, and that adjacent data types are compatible.
-
-Node processing uses the Strategy pattern. `ProcessorRegistry` maps each `NodeType` to a processor that validates its configuration and runs the step. `NodeSpecRegistry` defines the input and output types for each node. Adding a node type involves implementing its processor and registering both the processor and its specification. [Node extension design](adr/004-node-expansion.md)
-
-### Execution Lifecycle
-
-```mermaid
-sequenceDiagram
-    participant UI as React
-    participant API as FastAPI
-    participant Files as Local file storage
-    participant Service as ExecutionService
-    participant DB as PostgreSQL
-    participant Tasks as BackgroundTasks
-
-    UI->>API: POST /api/executions/ with PDF and workflow ID
-    API->>Files: Save uploaded PDF
-    API->>Service: Start execution with workflow ID and file path
-    Service->>DB: Load workflow
-    Note over Service: Validate node order, types, and configuration
-    Service->>DB: Commit execution as RUNNING
-    Service->>Tasks: Register work through ExecutionDispatcher
-    API-->>UI: 201 Created with execution ID and status
-    Tasks->>Service: Run workflow in the background
-    Note over Service: Run each node in order
-    alt All nodes succeed
-        Service->>DB: Save COMPLETED status and final output
-    else Processing fails
-        Service->>DB: Save FAILED status and error message
-    end
-    UI->>API: GET /api/executions/{execution_id}
-    API->>Service: Look up execution
-    Service->>DB: Read execution record
-    API-->>UI: Return current status, output, or error
-```
-
-PDFs are stored on the local filesystem. PostgreSQL stores workflow definitions, file paths, execution status, final output, and error messages. Reopen or refresh an execution page to fetch its latest status.
-
-FastAPI's `BackgroundTasks` runs work in the API process after the response is sent. If that process stops during an execution, the work is interrupted and the record can remain `RUNNING`. `ExecutionDispatcher` provides an interface for moving job submission to a worker queue in the future. [Background execution design](adr/002-asynchronous-processing.md)
 
 ## Supported Nodes
 
