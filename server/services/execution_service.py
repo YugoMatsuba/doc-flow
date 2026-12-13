@@ -80,7 +80,7 @@ class ExecutionService:
             raise ProcessingError("Failed to start execution") from exc
 
         try:
-            self.dispatcher.dispatch(created_execution.id, self.process_workflow_execution)
+            await self.dispatcher.dispatch(created_execution.id)
             self.logger.info("Dispatched background processing for execution: %s", created_execution.id)
         except Exception as exc:
             self.logger.exception("Failed to dispatch background processing for execution=%s", created_execution.id)

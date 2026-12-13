@@ -22,24 +22,71 @@ Start with `EXTRACT_TEXT`. Formatting and AI steps are optional. Each node passe
 
 ## Queue Workers vs. FastAPI Background Tasks
 
-Both designs let the API return an execution ID before the workflow finishes. The difference is where the document processing runs.
+Both designs return an execution ID so the client can check the result later. The diagrams show where the workflow runs in each design.
+
+### FastAPI BackgroundTasks (previous)
+
+FastAPI registered the task in memory and ran it in the API process after sending the HTTP response. Restarting the API could interrupt the workflow.
 
 ```mermaid
-flowchart TB
-    subgraph current["Current · FastAPI process"]
-        API["Accept upload"] -->|After response| Task["BackgroundTasks<br/>Run workflow"]
-    end
-    subgraph proposed["Proposed · Queue and worker"]
-        API2["FastAPI process<br/>Accept upload"] -->|Execution ID| Queue[(Job queue)]
-        Queue --> Worker["Worker process<br/>Run workflow"]
-    end
-    Task -->|Save result or error| DB[(PostgreSQL)]
-    Worker -->|Save result or error| DB
+sequenceDiagram
+    participant Client as React / Client
+    participant API as FastAPI Process
+    participant DB as PostgreSQL
+
+    Client->>API: POST /api/executions/ (PDF + workflow ID)
+    API->>API: Save PDF and validate workflow
+    API->>DB: Create and commit execution
+    API->>API: Register workflow with BackgroundTasks.add_task()
+    API-->>Client: 201 Created (execution ID)
+
+    Note over API: Processing starts after the response
+    API->>DB: Load execution and workflow
+    API->>API: Read PDF and run workflow nodes
+    API->>DB: Save result or error
+
+    Client->>API: GET /api/executions/{id}
+    API->>DB: Look up execution
+    DB-->>API: Status and result or error
+    API-->>Client: Execution details
 ```
 
-**Current design.** FastAPI saves the execution in PostgreSQL and schedules the workflow through `BackgroundTasks`. This keeps local setup simple. If the API process stops mid-run, processing can stop with the execution still marked `RUNNING`.
+### Redis and Celery worker (current)
 
-**Proposed design.** A queue-backed `ExecutionDispatcher` would enqueue the execution ID. A separate worker would load the execution, read the PDF, and run the nodes. Workers could scale independently and keep processing during API restarts. This adds a queue and worker to operate, and the worker needs access to the uploaded PDFs, which DocFlow currently stores on the API host.
+FastAPI publishes a task to Redis. A separate Celery worker runs the workflow and can keep processing during an API restart.
+
+```mermaid
+sequenceDiagram
+    participant Client as React / Client
+    participant API as FastAPI Process
+    participant DB as PostgreSQL
+    participant Redis as Redis Process
+    participant Worker as Celery Worker Process
+
+    Worker->>Redis: Connect and wait for tasks
+    Client->>API: POST /api/executions/ (PDF + workflow ID)
+    API->>API: Save PDF and validate workflow
+    API->>DB: Create and commit execution
+    API->>Redis: Publish docflow.process_execution with execution ID
+
+    par API responds
+        API-->>Client: 201 Created (execution ID)
+    and Worker processes the task
+        Redis-->>Worker: Deliver task message
+        Worker->>Worker: Look up registered function and call it with execution ID
+        Worker->>DB: Load execution and workflow
+        Worker->>Worker: Read PDF and run workflow nodes
+        Worker->>DB: Save result or error
+        Worker->>Redis: Wait for next task
+    end
+
+    Client->>API: GET /api/executions/{id}
+    API->>DB: Look up execution
+    DB-->>API: Status and result or error
+    API-->>Client: Execution details
+```
+
+The API reports `RUNNING` while a job waits in Redis and while the worker processes it. Interrupted jobs have no automatic recovery in this version.
 
 See the [asynchronous processing decision](adr/002-asynchronous-processing.md) for the original trade-offs.
 
@@ -66,7 +113,7 @@ The services read and write data through `WorkflowRepository` and `ExecutionRepo
 
 ## Getting Started
 
-You'll need Python, Node.js with npm, and a running PostgreSQL instance. An OpenAI API key is required when running workflows that use `GENERATIVE_AI`.
+You'll need Python, Node.js with npm, Redis, and a running PostgreSQL instance. An OpenAI API key is required when running workflows that use `GENERATIVE_AI`.
 
 ### 1. Set up the backend
 
@@ -82,16 +129,33 @@ cp .env.example .env
 
 Set `DATABASE_URL` and `DATABASE_URL_SYNC` in `server/.env` to point to your database. Set `OPENAI_API_KEY` if you plan to use the AI node.
 
-Apply the Alembic migrations and start the API:
+Start the API. On a fresh database the API creates its tables at startup.
 
 ```bash
-alembic upgrade head
 uvicorn main:app --reload --port 8000
 ```
 
 The API is available at `http://localhost:8000`. Open Swagger UI at `http://localhost:8000/docs` to explore the endpoints.
 
-### 2. Start the frontend
+### 2. Start Redis and the Celery worker
+
+Start Redis in its own terminal if it isn't already running. On macOS you can install it with `brew install redis`.
+
+```bash
+redis-server
+```
+
+The API and worker use `REDIS_URL` from `server/.env`, defaulting to `redis://localhost:6379`. Start the worker in another terminal from the repository root.
+
+```bash
+cd server
+source .venv/bin/activate
+celery -A worker:celery_app worker --pool=solo --loglevel=info
+```
+
+Run the API and worker from the same `server/` directory so both can access the relative paths in `uploads/`. This worker processes one workflow at a time.
+
+### 3. Start the frontend
 
 In a separate terminal, run the following from the repository root:
 
@@ -103,7 +167,7 @@ npm run dev
 
 Open `http://localhost:3000`.
 
-### 3. Run a workflow
+### 4. Run a workflow
 
 1. Create a workflow and add `EXTRACT_TEXT` as the first node.
 2. Add a `FORMATTER` node with `uppercase`, or add a `GENERATIVE_AI` node with a prompt.
@@ -138,6 +202,7 @@ Open `http://localhost:3000`.
     ├── infra/              # Persistence, file storage, and external API client
     ├── services/           # Workflow and execution logic
     ├── tests/              # Unit and API tests
+    ├── worker.py           # Celery dispatcher and worker task
     └── main.py             # FastAPI entry point
 ```
 

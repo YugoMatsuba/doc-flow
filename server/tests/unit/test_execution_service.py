@@ -1,5 +1,5 @@
 import pytest
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 from domain.entities.execution import Execution, ExecutionStatus
 from domain.entities.workflow import Workflow
 from domain.entities.node import Node
@@ -16,7 +16,7 @@ class TestExecutionService:
         """Set up test fixtures"""
         self.mock_execution_repository = AsyncMock()
         self.mock_workflow_repository = AsyncMock()
-        self.mock_dispatcher = MagicMock()
+        self.mock_dispatcher = AsyncMock()
         self.mock_db_session = AsyncMock()
 
         self.service = ExecutionService(
@@ -83,7 +83,7 @@ class TestExecutionService:
 
         self.mock_execution_repository.create.assert_called_once()
         self.mock_db_session.commit.assert_called_once()
-        self.mock_dispatcher.dispatch.assert_called_once()
+        self.mock_dispatcher.dispatch.assert_awaited_once_with(created_execution.id)
 
     @pytest.mark.asyncio
     async def test_start_execution_create_failure(self):
