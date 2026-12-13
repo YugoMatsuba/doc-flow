@@ -1,0 +1,11 @@
+.venv
+venv
+.env*
+**/__pycache__
+.pytest_cache
+.coverage*
+logs
+uploads
+tests
+*.log
+.DS_Store

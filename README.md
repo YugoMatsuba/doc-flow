@@ -113,6 +113,36 @@ The services read and write data through `WorkflowRepository` and `ExecutionRepo
 
 ## Getting Started
 
+### Run with Docker Compose
+
+Start Docker Desktop or Docker Engine with Compose, then run this from the repository root.
+
+```bash
+docker compose up --build --wait
+```
+
+Open [DocFlow](http://localhost:3000) or the [API docs](http://localhost:8000/docs). For AI workflows, set `OPENAI_API_KEY` in your shell or in a `.env` file beside `compose.yaml` before starting. Rebuild after changing application code.
+
+| Service | Image | Purpose |
+| --- | --- | --- |
+| `frontend` | Built from `client/Dockerfile` | Nginx serves the React build and forwards `/api/` to FastAPI |
+| `api` | Built from `server/Dockerfile` | Uvicorn runs FastAPI on port 8000 |
+| `worker` | Same image as `api` | Celery consumes workflow jobs |
+| `postgres` | `postgres:17-alpine` | Stores workflows and execution results |
+| `redis` | `redis:7-alpine` | Holds queued jobs |
+
+Compose starts a separate local database with development credentials. Existing host data stays separate. Docker volumes retain database files, Redis data and uploaded PDFs across restarts. The API and worker share the uploads volume.
+
+```bash
+docker compose ps
+docker compose logs -f api worker
+docker compose down
+```
+
+Use `Ctrl+C` to stop following logs. The final command stops and removes the containers while keeping the volumes.
+
+## Run without Docker
+
 You'll need Python, Node.js with npm, Redis, and a running PostgreSQL instance. An OpenAI API key is required when running workflows that use `GENERATIVE_AI`.
 
 ### 1. Set up the backend
@@ -167,7 +197,7 @@ npm run dev
 
 Open `http://localhost:3000`.
 
-### 4. Run a workflow
+## Run a workflow
 
 1. Create a workflow and add `EXTRACT_TEXT` as the first node.
 2. Add a `FORMATTER` node with `uppercase`, or add a `GENERATIVE_AI` node with a prompt.
