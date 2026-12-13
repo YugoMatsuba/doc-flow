@@ -20,6 +20,24 @@ Start with `EXTRACT_TEXT`. Formatting and AI steps are optional. Each node passe
 - Upload a PDF and get an execution ID while processing continues in the background.
 - Revisit an execution to check its status, read the result, or inspect an error.
 
+## System Design
+
+DocFlow runs as five services under Docker Compose. The frontend sends requests to FastAPI. The API saves each PDF and queues a job in Redis. A Celery worker reads the PDF, runs the workflow, and saves the result in PostgreSQL.
+
+```mermaid
+flowchart TB
+    UI["React frontend · Nginx"] -->|Upload PDFs and check results| API[FastAPI]
+    API -->|Queue execution ID| Redis[(Redis)]
+    Redis -->|Deliver job| Worker[Celery worker]
+    API -->|Save PDFs| Files[(Shared uploads)]
+    Files -->|Read PDFs| Worker
+    API <-->|Workflows and executions| DB[(PostgreSQL)]
+    Worker <-->|Load workflow and save result| DB
+    Worker -.->|Optional AI step| AI[OpenAI API]
+```
+
+The API and worker run the same backend image with different startup commands. They share the uploads volume. Only workflows with a `GENERATIVE_AI` node send text to OpenAI.
+
 ## Queue Workers vs. FastAPI Background Tasks
 
 Both designs return an execution ID so the client can check the result later. The diagrams show where the workflow runs in each design.
@@ -88,7 +106,7 @@ sequenceDiagram
 
 The API reports `RUNNING` while a job waits in Redis and while the worker processes it. Interrupted jobs have no automatic recovery in this version.
 
-See the [asynchronous processing decision](adr/002-asynchronous-processing.md) for the original trade-offs.
+See [ADR-002](adr/002-asynchronous-processing.md) for the queue design and what happens if publishing or processing fails.
 
 ## Software Design
 
@@ -101,14 +119,22 @@ The frontend uses React, TypeScript, and Vite. It calls the FastAPI backend thro
 | `server/domain/` | `Workflow`, `Node`, and `Execution` entities, validation rules, node specifications, and repository interfaces |
 | `server/infra/` | SQLAlchemy repositories, PostgreSQL models, local file storage, and the OpenAI API client |
 
-The services read and write data through `WorkflowRepository` and `ExecutionRepository`. FastAPI injects the SQLAlchemy implementations, which map between database records and domain entities. The same dependency setup supplies the `ExecutionDispatcher` implementation that schedules background work.
+FastAPI injects SQLAlchemy repositories and a `CeleryExecutionDispatcher` into `ExecutionService`. The [worker](server/worker.py) opens its own database session and calls the same service to process the execution.
+
+### Architecture decisions
+
+| Area | Decisions |
+| --- | --- |
+| Data and processing | [PostgreSQL and file storage](adr/001-database-selection.md) · [Redis and Celery](adr/002-asynchronous-processing.md) |
+| Backend | [Application layers](adr/003-software-architecture.md) · [Node processors](adr/004-node-expansion.md) |
+| Client and API | [API resources](adr/005-api-design.md) · [Status updates](adr/006-realtime.md) · [Multiple PDFs](adr/007-multiple-pdf-input.md) |
 
 ## Supported Nodes
 
 | Node | Input | Output | Configuration |
 | --- | --- | --- | --- |
 | `EXTRACT_TEXT` | PDF | Extracted text | Uses PyPDF2 to extract text |
-| `GENERATIVE_AI` | Text | Generated text | `prompt`, `model`, `temperature`, `max_tokens` |
+| `GENERATIVE_AI` | Text | Generated text | Include `{{input}}` in the required `prompt` to pass in the previous node's text. Optional settings include `model`, `temperature` and `max_tokens`. |
 | `FORMATTER` | Text | Formatted text | `format_type` supports `uppercase`, `lowercase`, `trim`, and `replace` |
 
 ## Getting Started
@@ -201,7 +227,7 @@ Open `http://localhost:3000`.
 
 1. Create a workflow and add `EXTRACT_TEXT` as the first node.
 2. Add a `FORMATTER` node with `uppercase`, or add a `GENERATIVE_AI` node with a prompt.
-3. Validate the workflow, then upload a PDF from the execution screen.
+3. Validate the workflow, then select one or more PDFs. The frontend submits each file separately and creates one execution per accepted PDF.
 4. Open the execution details to view the status and output. Refresh the page if the execution is still running.
 
 ## API Reference
@@ -222,6 +248,7 @@ Open `http://localhost:3000`.
 ```text
 .
 ├── adr/                    # Architecture decision records
+├── compose.yaml            # Five services and their shared storage
 ├── client/                 # React, TypeScript, and Vite frontend
 │   └── src/                # Screens, API client, and shared types
 ├── docs/                   # Project documentation and test report

@@ -1,75 +1,27 @@
-# ADR-003: ソフトウェアアーキテクチャ
+# ADR-003 — Separate HTTP handling, application logic and persistence
 
-## 背景・解決したい課題
+## Context
 
-このプロダクトには、ワークフロー定義、ノード追加、実行履歴、ファイル保存、AI 連携など、性質の異なる責務が複数存在する。さらに、将来的には運用チームが新しいノードタイプを追加していくことも想定している。
+Workflow editing, PDF uploads, AI requests and execution history change for different reasons. Keeping them in one router would make the worker depend on HTTP request handling.
 
-初期実装の速度は重要だが、責務が一箇所に集中した構造にすると、ノード追加や非同期実行方式の変更のたびに影響範囲が広がる。特に、Router や中心サービスに処理が寄りすぎる構造は避けたかった。
+## Decision
 
-## 決定事項
+Use a layered architecture with domain entities, rules and repository interfaces. The API and Celery worker are separate entry points into the same application.
 
-**レイヤードアーキテクチャを採用し、DDD の概念を一部取り入れた構成にする**。
+| Location | Responsibility |
+| --- | --- |
+| [API](../server/api/) | Parse requests, inject dependencies, coordinate uploads and return HTTP responses. |
+| [Services](../server/services/) | Validate and create workflows, dispatch executions and run node processors. |
+| [Domain](../server/domain/) | Define entities, state transitions, repository contracts, workflow rules and node specifications. |
+| [Infrastructure](../server/infra/) | Implement repositories, file storage and the OpenAI client. |
+| [Worker](../server/worker.py) | Configure Celery, implement the dispatcher and construct the worker's dependencies. |
 
-責務分離の方針は以下とする。
+[FastAPI dependencies](../server/api/dependencies.py) provide the request session and repositories. The worker creates fresh dependencies for each job. Both paths use `ExecutionService`. Its [dispatcher interface](../server/services/execution_dispatcher.py) accepts an execution ID.
 
-- `api/`: HTTP ルーティング、Schema、Dependency Injection
-- `services/`: ユースケースのオーケストレーション
-- `domain/`: Entity、Enum、Repository interface、Rule、Spec
-- `infra/`: DB、外部 API、ファイル保存など外部依存の具体実装
+## Alternatives considered
 
-この構成により、以下を狙う。
+A single module would speed up the first endpoint but mix HTTP, persistence and processing. Strict Clean Architecture would add more adapters and data conversions than this application currently needs.
 
-- 高凝集: 各レイヤーの各クラスが明確な責務を持つ
-- 疎結合: 上位層が具体実装に直接依存しない
-- 拡張容易性: ノード追加や実行基盤変更の影響範囲を局所化する
+## Consequences
 
-## 選択肢
-
-### Option1: レイヤードアーキテクチャ + DDD 概念の部分採用
-
-👍**Pros**
-
-- 責務分離がわかりやすい
-- MVP としても複雑すぎない
-- domain rule や repository interface を独立させやすい
-- ノード追加や非同期基盤の変更がしやすい
-- チーム開発で影響範囲を追いやすい
-
-👎**Cons**
-
-- フラット構成よりファイル数は増える
-- 層をまたぐデータ変換の手間がある
-
-### Option2: 単一構成に寄せる
-
-👍**Pros**
-
-- 初期実装は速い
-- 学習コストが低い
-- 小さなサンプルなら把握しやすい
-
-👎**Cons**
-
-- Router や Service に責務が集中しやすい
-- ノード追加時に変更箇所が散りやすい
-- 将来的な変更で密結合になりやすい
-
-### Option3: 厳密な Clean Architecture にする
-
-👍**Pros**
-
-- 境界がより明確になる
-- 外部依存の差し替えにより強い
-- 長期的な保守性は高い
-
-👎**Cons**
-
-- MVP にはやや複雑すぎる
-- 抽象/interfaceや DTO が増えやすい
-- 実装速度を落とす可能性がある
-
-## 懸念事項・影響範囲
-
-- **Service の肥大化**: ユースケースが増えると application service に処理が集まりやすい
-- **抽象の増やしすぎ**: MVP に対して過度な抽象化は避ける必要がある
-- **一貫性維持**: 新規機能追加時にも同じ責務分離を守らないと設計が崩れやすい
+The dispatcher boundary allowed the [queue migration](002-asynchronous-processing.md) without changing the upload endpoint. The service still uses a SQLAlchemy session and API response types. Keep task transport code in the worker module and [node-specific logic](004-node-expansion.md) in processors to limit further growth of the service.
