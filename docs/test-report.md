@@ -5,12 +5,12 @@
 | Check | Result | Scope |
 | --- | --- | --- |
 | Backend unit tests | 48 passed, 9 warnings | Python 3.11.9 with the project virtual environment |
-| API tests | 10 passed, 19 failed | Local run with external services intentionally unavailable |
+| API tests | 29 passed | FastAPI routes with test dependencies and no live database or broker |
 | Python compilation | Passed | API, domain, infrastructure, services and both entry points |
 | Frontend production build | Passed with a warning | Vite reports mixed static and dynamic imports of `api.ts` |
 | Compose configuration | Passed | Configuration validation only |
 
-The API tests patch dependency functions, but FastAPI routes can retain the original dependency references. Some tests still attempt real database connections. The same 19 tests also failed in the earlier comparison against the pre-Celery code with a temporary PostgreSQL instance. The API suite needs working dependency overrides or an isolated integration environment.
+All 77 backend tests passed. The [API test fixtures](../server/tests/api/conftest.py) use FastAPI dependency overrides and stub the startup table creation. Pytest restores the overrides after each test. The API suite covers request validation, responses, upload cleanup and error handling. The filename test uses the real execution service with a mock repository to check that the API omits internal directory paths.
 
 ## Unit coverage
 
@@ -36,12 +36,10 @@ python -m compileall -q api domain infra services main.py worker.py
 python -m pytest tests/unit -q --cov=. --cov-report=term-missing
 ```
 
-For the API test run, use unreachable local endpoints to keep test requests away from application data. This reproduces the isolated run above.
+Run the full backend suite from the same directory. PostgreSQL, Redis and Celery can stay offline.
 
 ```bash
-DATABASE_URL=postgresql+asyncpg://localhost:1/docflow_test \
-DATABASE_URL_SYNC=postgresql://localhost:1/docflow_test \
-REDIS_URL=redis://localhost:1 python -m pytest tests/api -q
+python -m pytest tests -q
 ```
 
 From the repository root, validate the frontend and Compose configuration.

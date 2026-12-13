@@ -1,33 +1,56 @@
+from unittest.mock import AsyncMock, create_autospec
+
 import pytest
 from fastapi.testclient import TestClient
-from unittest.mock import MagicMock
 
-# Simple mock app for API testing
-from fastapi import FastAPI
+from api.dependencies import (
+    get_execution_dispatcher,
+    get_execution_repository,
+    get_execution_service,
+    get_workflow_service,
+)
+from api.routers.executions import get_file_storage
+from infra.db.database import get_db_session
+from infra.storage.file_storage import FileStorage
+from main import app
+from services.execution_service import ExecutionService
+from services.workflow_service import WorkflowService
 
-# Create a mock app for testing
-@pytest.fixture
-def mock_app():
-    """Create a mock FastAPI app for API testing"""
-    app = FastAPI()
-
-    # Simple health check endpoint for testing
-    @app.get("/health")
-    async def health_check():
-        return {"status": "ok"}
-
-    return app
 
 @pytest.fixture
-def client(mock_app):
-    """Create FastAPI test client with mock app"""
-    return TestClient(mock_app)
+def client(
+    monkeypatch, mock_db_session, mock_execution_repository, mock_execution_dispatcher, tmp_path
+):
+    # Override the callables captured by Depends when the routes were registered.
+    overrides = app.dependency_overrides
+    monkeypatch.setitem(overrides, get_db_session, lambda: mock_db_session)
+    monkeypatch.setitem(overrides, get_execution_repository, lambda: mock_execution_repository)
+    monkeypatch.setitem(overrides, get_execution_dispatcher, lambda: mock_execution_dispatcher)
+    monkeypatch.setitem(overrides, get_file_storage, lambda: FileStorage(str(tmp_path)))
 
-# Mock environment variables for API tests
-@pytest.fixture(autouse=True)
-def mock_environment(monkeypatch):
-    """Mock environment variables for all API tests."""
-    monkeypatch.setenv("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
-    monkeypatch.setenv("UPLOAD_DIR", "/tmp/test_uploads")
-    monkeypatch.setenv("OPENAI_API_KEY", "test-api-key")
-    monkeypatch.setenv("LOG_LEVEL", "WARNING")
+    # The application startup hook creates database tables.
+    monkeypatch.setattr("main.create_tables", AsyncMock())
+    with TestClient(app) as client:
+        yield client
+
+
+@pytest.fixture
+def workflow_service(monkeypatch):
+    service = create_autospec(WorkflowService, instance=True)
+    monkeypatch.setitem(app.dependency_overrides, get_workflow_service, lambda: service)
+    return service
+
+
+@pytest.fixture
+def execution_service(monkeypatch):
+    service = create_autospec(ExecutionService, instance=True)
+    monkeypatch.setitem(app.dependency_overrides, get_execution_service, lambda: service)
+    return service
+
+
+@pytest.fixture
+def file_storage(client, monkeypatch):
+    storage = create_autospec(FileStorage, instance=True)
+    storage.save_pdf_file.return_value = "/tmp/test.pdf"
+    monkeypatch.setitem(app.dependency_overrides, get_file_storage, lambda: storage)
+    return storage

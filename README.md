@@ -271,10 +271,10 @@ From the repository root:
 cd server
 source .venv/bin/activate
 pip install -r requirements-dev.txt
-python -m pytest tests/unit/ -v
+python -m pytest tests/ -v
 ```
 
-For coverage:
+For unit test coverage:
 
 ```bash
 python -m pytest tests/unit/ --cov=. --cov-report=term-missing
